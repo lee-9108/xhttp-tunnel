@@ -13,7 +13,7 @@
 - 一个已托管到 Cloudflare 的域名
 - 在 Cloudflare Zero Trust → Networks → Tunnels 建好一个 Tunnel，记下 Token，并添加 Public Hostname：
   - Subdomain/Domain：你的域名，如 `x.example.com`
-  - Service：`https://127.0.0.1:8443`（端口与安装时填写的 Argo 源站端口一致）
+  - Service 类型选 **HTTPS**（不要选 HTTP，否则 cloudflared 用明文连源站 TLS 端口，客户端表现为 `closed pipe`），URL 填 `127.0.0.1:8443`（端口与安装时填写的 Argo 源站端口一致），路径留空
   - Additional settings → TLS → 打开 **No TLS Verify**（源站是自签证书）
 - 防火墙 / 云安全组放行 Reality 端口（默认 TCP 443）
 
@@ -41,6 +41,7 @@ enc 是 VLESS 层的端到端加密（`mlkem768x25519plus`）。安装时四选�
 - 两个节点使用不同 UUID，enc 密钥对也各自独立；默认给 Argo 节点启用 enc，Cloudflare 看不到明文 UUID 与目标地址。
 - 配置、私钥、Token 均为 root-only（600）；Token 通过 EnvironmentFile 传递，不出现在进程命令行里。
 - 客户端连 Argo 节点时走 Cloudflare 正规证书，不要开启跳过证书验证。
+- Argo 节点的 XHTTP 模式是 `packet-up`（服务端 `auto`）：`stream-one`/`stream-up` 形似 gRPC，Cloudflare Tunnel 的 Public Hostname 不支持，会表现为客户端 `closed pipe`；packet-up 是普通 GET/POST 请求，可以穿过隧道。Reality 直连节点仍用 `stream-one`。
 
 ## 常用操作
 

@@ -207,6 +207,10 @@ if [ "$ENC" = "argo" ] || [ "$ENC" = "both" ]; then
   [ -n "${DEC_ARGO:-}" ] && [ -n "${ENC_ARGO:-}" ] || { echo "生成 enc 密钥失败 (Argo)。" >&2; exit 1; }
 fi
 
+# Argo inbound XHTTP mode is "auto" server-side and the share link uses
+# packet-up: stream-one/stream-up pose as gRPC, which Cloudflare Tunnel
+# public hostnames do not support; packet-up is ordinary GET/POST and passes.
+# Reality stays stream-one (direct connection, no intermediary).
 # Self-signed origin cert for the Argo inbound (Cloudflare side: No TLS Verify).
 openssl req -x509 -newkey rsa:2048 -nodes -days 3650 \
   -keyout "$DIR/argo.key" -out "$DIR/argo.crt" -subj "/CN=$CF_DOMAIN" \
@@ -245,7 +249,7 @@ jq -n \
           alpn: ["h2"],
           certificates: [{ certificateFile: ($dir + "/argo.crt"), keyFile: ($dir + "/argo.key") }]
         },
-        xhttpSettings: { host: $dom, path: $pa, mode: "stream-one" }
+        xhttpSettings: { host: $dom, path: $pa, mode: "auto" }
       },
       sniffing: { enabled: true, destOverride: ["http", "tls", "quic"] }
     }
@@ -309,7 +313,7 @@ fi
 # ---------------------------------------------------------------- share links
 SERVER_IP="$(curl -fsS4 --max-time 5 https://icanhazip.com 2>/dev/null || curl -fsS6 --max-time 5 https://icanhazip.com 2>/dev/null || echo YOUR_SERVER_IP)"
 LINK_REALITY="vless://${UUID_REALITY}@${SERVER_IP}:${REALITY_PORT}?security=reality&encryption=${ENC_REALITY}&pbk=${PUB}&fp=chrome&type=xhttp&mode=stream-one&path=${PATH_REALITY}&sni=${SNI}&sid=${SID}#${NODE_NAME}-XHTTP-Reality"
-LINK_ARGO="vless://${UUID_ARGO}@${CF_DOMAIN}:443?security=tls&encryption=${ENC_ARGO}&type=xhttp&mode=stream-one&path=${PATH_ARGO}&host=${CF_DOMAIN}&sni=${CF_DOMAIN}&fp=chrome&alpn=h2#${NODE_NAME}-XHTTP-Argo"
+LINK_ARGO="vless://${UUID_ARGO}@${CF_DOMAIN}:443?security=tls&encryption=${ENC_ARGO}&type=xhttp&mode=packet-up&path=${PATH_ARGO}&host=${CF_DOMAIN}&sni=${CF_DOMAIN}&fp=chrome&alpn=h2#${NODE_NAME}-XHTTP-Argo"
 
 {
   echo "Reality 直连: $LINK_REALITY"
