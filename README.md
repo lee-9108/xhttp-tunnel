@@ -42,6 +42,7 @@ enc 是 VLESS 层的端到端加密（`mlkem768x25519plus`）。安装时四选�
 - 配置、私钥、Token 均为 root-only（600）；Token 通过 EnvironmentFile 传递，不出现在进程命令行里。
 - 客户端连 Argo 节点时走 Cloudflare 正规证书，不要开启跳过证书验证。
 - Argo 节点的 XHTTP 模式是 `packet-up`（服务端 `auto`）：`stream-one`/`stream-up` 形似 gRPC，Cloudflare Tunnel 的 Public Hostname 不支持，会表现为客户端 `closed pipe`；packet-up 是普通 GET/POST 请求，可以穿过隧道。Reality 直连节点仍用 `stream-one`。
+- 分享链接带 `extra` 参数，内置 xmux 连接池调优（`maxConcurrency: 8-16`、`hMaxReusableSecs: 1800-3600`），导入客户端即生效；不要再开客户端的旧式 Mux 开关。
 
 ## 常用操作
 
