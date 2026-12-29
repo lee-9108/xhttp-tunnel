@@ -118,8 +118,7 @@ WANT_REALITY=0; WANT_ARGO=0
 [ "$MODE" = "both" ] || [ "$MODE" = "reality" ] && WANT_REALITY=1
 [ "$MODE" = "both" ] || [ "$MODE" = "argo" ] && WANT_ARGO=1
 
-SNI="${SNI:-www.analog.com}"; CF_DOMAIN="${CF_DOMAIN:-}"; ARGO_TOKEN="${ARGO_TOKEN:-}"
-REALITY_PORT="${REALITY_PORT:-443}"; ARGO_PORT="${ARGO_PORT:-8443}"
+CF_DOMAIN="${CF_DOMAIN:-}"; ARGO_TOKEN="${ARGO_TOKEN:-}"
 if [ "$WANT_REALITY" -eq 1 ]; then
   ask SNI "Reality 伪装 SNI (须支持 TLS1.3/H2, 如 www.analog.com)" "www.analog.com"
   ask REALITY_PORT "Reality 直连端口" "443"
@@ -130,6 +129,8 @@ if [ "$WANT_ARGO" -eq 1 ]; then
   ask        ARGO_PORT  "Argo 源站本地端口" "8443"
 fi
 ask NODE_NAME "节点名前缀" "$(hostname -s 2>/dev/null || echo vps)"
+# Defaults for the node type not being installed (unused, but keep set -u happy)
+SNI="${SNI:-www.analog.com}"; REALITY_PORT="${REALITY_PORT:-443}"; ARGO_PORT="${ARGO_PORT:-8443}"
 
 # VLESS Encryption (enc): extra end-to-end layer inside VLESS.
 # Most valuable on the Argo node, where Cloudflare terminates TLS.
