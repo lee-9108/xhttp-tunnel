@@ -18,6 +18,9 @@
 #   SNI=www.example.com ARGO_TOKEN=... CF_DOMAIN=x.example.com sudo -E bash install.sh
 #   REALITY_PORT=443 ARGO_PORT=8443 NODE_NAME=my-vps
 #   ENC=none|argo|reality|both   (VLESS Encryption, default: argo)
+# Uninstall:
+#   sudo bash install.sh uninstall          (keep xray/cloudflared binaries)
+#   sudo bash install.sh uninstall --purge  (also remove the binaries)
 set -euo pipefail
 umask 077
 
@@ -36,8 +39,64 @@ ask_secret() { # ask_secret VAR "prompt"
   printf -v "$var" '%s' "$val"
 }
 
+DIR=/usr/local/etc/xhttp-argo
+
+uninstall() {
+  local purge=0
+  [ "${1:-}" = "--purge" ] && purge=1
+  [ "$(id -u)" -eq 0 ] || { echo "请用 root 运行: sudo bash install.sh uninstall" >&2; exit 1; }
+  if [ ! -d "$DIR" ] && [ ! -f /etc/systemd/system/xhttp-argo-xray.service ]; then
+    echo "未检测到 xhttp-tunnel 安装, 无需卸载。"
+    return 0
+  fi
+  echo "将停止并删除: xhttp-argo-xray / xhttp-argo-cloudflared 服务, $DIR (含节点链接与 Token)"
+  [ "$purge" -eq 1 ] && echo "并删除二进制: /usr/local/bin/xray /usr/local/bin/cloudflared"
+  if [ "${FORCE:-}" != "1" ]; then
+    read -r -p "确认卸载? [y/N]: " ans
+    case "$ans" in y|Y|yes|YES) ;; *) echo "已取消。"; return 0 ;; esac
+  fi
+  if command -v systemctl >/dev/null; then
+    systemctl disable --now xhttp-argo-xray.service xhttp-argo-cloudflared.service 2>/dev/null || true
+  fi
+  rm -f /etc/systemd/system/xhttp-argo-xray.service \
+        /etc/systemd/system/xhttp-argo-cloudflared.service
+  command -v systemctl >/dev/null && systemctl daemon-reload 2>/dev/null || true
+  rm -rf "$DIR"
+  if [ "$purge" -eq 1 ]; then
+    rm -f /usr/local/bin/xray /usr/local/bin/cloudflared
+  else
+    echo "已保留 /usr/local/bin/xray 与 cloudflared (可能被其他程序使用); 彻底删除用 uninstall --purge"
+  fi
+  echo "卸载完成。Cloudflare 后台的 Tunnel 本身未删除, 不再需要请到 Zero Trust 里手动删。"
+}
+
+case "${1:-}" in
+  uninstall) uninstall "${2:-}"; exit 0 ;;
+  -h|--help)
+    echo "用法: sudo bash install.sh            # 安装 (交互)"
+    echo "      sudo bash install.sh uninstall [--purge]"
+    exit 0 ;;
+  "") ;;
+  *) echo "未知参数: $1 (可用: uninstall, --help)" >&2; exit 1 ;;
+esac
+
 [ "$(id -u)" -eq 0 ] || { echo "请用 root 运行: sudo bash install.sh" >&2; exit 1; }
 command -v systemctl >/dev/null || { echo "需要 systemd。" >&2; exit 1; }
+
+# Already installed? Offer reinstall / uninstall / exit instead of silently
+# overwriting the existing nodes.
+if [ -f "$DIR/config.json" ] && [ -z "${SNI:-}${CF_DOMAIN:-}${ARGO_TOKEN:-}" ]; then
+  echo "检测到已有安装 ($DIR)。"
+  echo "  1) 重新安装 (生成新的 UUID/密钥/路径, 旧链接失效)"
+  echo "  2) 卸载"
+  echo "  3) 退出"
+  read -r -p "请选择 [3]: " menu_choice
+  case "${menu_choice:-3}" in
+    1) ;;
+    2) uninstall; exit 0 ;;
+    *) echo "已退出。"; exit 0 ;;
+  esac
+fi
 
 ask        SNI          "Reality 伪装 SNI (须支持 TLS1.3/H2, 如 www.analog.com)" "www.analog.com"
 ask        CF_DOMAIN    "Cloudflare 隧道域名 (如 x.example.com, 须已在 Zero Trust 里指向 https://127.0.0.1:ARGO_PORT)"
@@ -114,7 +173,6 @@ install -m 0755 "$TMP/xray" /usr/local/bin/xray
 install -m 0755 "$TMP/cloudflared" /usr/local/bin/cloudflared
 
 # ---------------------------------------------------------------- generate secrets
-DIR=/usr/local/etc/xhttp-argo
 mkdir -p "$DIR"; chmod 700 "$DIR"
 install -m 0644 "$TMP/geoip.dat" "$TMP/geosite.dat" "$DIR/"
 [ -f "$DIR/config.json" ] && cp -a "$DIR/config.json" "$DIR/config.json.bak.$(date +%Y%m%d%H%M%S)"
@@ -266,6 +324,6 @@ cat <<EOF
    Service 填 https://127.0.0.1:$ARGO_PORT, 并打开 No TLS Verify。
 2. Reality 节点连服务器 IP:$REALITY_PORT (防火墙/安全组需放行 TCP $REALITY_PORT)。
 3. 两个 UUID 不同。enc 模式: $ENC (argo/both 时 Cloudflare 看不到明文 UUID/目标)。
-4. 链接保存在 $DIR/nodes.txt (600)。卸载: systemctl disable --now
-   xhttp-argo-xray xhttp-argo-cloudflared, 再删 $DIR 与两个 service 文件。
+4. 链接保存在 $DIR/nodes.txt (600)。卸载: sudo bash install.sh uninstall
+   (加 --purge 连 xray/cloudflared 二进制一起删)。
 EOF
