@@ -65,6 +65,7 @@ uninstall() {
         /etc/systemd/system/xhttp-argo-cloudflared.service
   command -v systemctl >/dev/null && systemctl daemon-reload 2>/dev/null || true
   rm -rf "$DIR"
+  rm -f /usr/local/bin/xa /usr/local/bin/XA
   if [ "$purge" -eq 1 ]; then
     rm -f /usr/local/bin/xray /usr/local/bin/cloudflared
   else
@@ -151,7 +152,7 @@ if [ -z "${ENC:-}" ]; then
 fi
 
 if [ -z "${XMUX:-}" ]; then
-  read -r -e -p "分享链接是否包含 xmux 连接池参数 (extra)? v2rayNG 实测可正常导入 [y/N]: " xmux_yn
+  read -r -e -p "分享链接是否包含 xmux 连接池参数 (extra)? v2rayN/v2rayNG 实测可正常导入 [y/N]: " xmux_yn
   case "$xmux_yn" in y|Y|yes|YES) XMUX=y ;; *) XMUX=n ;; esac
 fi
 case "$XMUX" in y|n) ;; *) echo "XMUX 须为 y|n: $XMUX" >&2; exit 1 ;; esac
@@ -371,6 +372,13 @@ if [ "$WANT_REALITY" -eq 1 ] && command -v ufw >/dev/null && ufw status 2>/dev/n
   ufw allow "$REALITY_PORT/tcp" >/dev/null || true
 fi
 
+# Shortcut command: xa / XA re-runs this installer (menu: reinstall/uninstall).
+SELF="$(readlink -f "$0" 2>/dev/null || true)"
+if [ -n "$SELF" ] && [ -f "$SELF" ]; then
+  install -m 0755 "$SELF" /usr/local/bin/xa
+  ln -sf xa /usr/local/bin/XA
+fi
+
 # ---------------------------------------------------------------- share links
 SERVER_IP=""
 for _u in https://icanhazip.com https://api.ipify.org https://ifconfig.me/ip https://ipinfo.io/ip; do
@@ -399,5 +407,5 @@ fi
 if [ "$WANT_REALITY" -eq 1 ]; then
   echo "2. Reality 节点连服务器 IP:$REALITY_PORT (防火墙/安全组需放行 TCP $REALITY_PORT)。"
 fi
-echo "3. 链接保存在 $DIR/nodes.txt (600)。卸载: sudo bash install.sh uninstall"
+echo "3. 链接保存在 $DIR/nodes.txt (600)。以后运行 xa 或 XA 即可重装/卸载。"
 echo "   (加 --purge 连 xray/cloudflared 二进制一起删)。"

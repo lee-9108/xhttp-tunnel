@@ -42,7 +42,7 @@ enc 是 VLESS 层的端到端加密（`mlkem768x25519plus`）。安装时四选�
 - 配置、私钥、Token 均为 root-only（600）；Token 通过 EnvironmentFile 传递，不出现在进程命令行里。
 - 客户端连 Argo 节点时走 Cloudflare 正规证书，不要开启跳过证书验证。
 - Argo 节点的 XHTTP 模式是 `packet-up`（服务端 `auto`）：`stream-one`/`stream-up` 形似 gRPC，Cloudflare Tunnel 的 Public Hostname 不支持，会表现为客户端 `closed pipe`；packet-up 是普通 GET/POST 请求，可以穿过隧道。Reality 直连节点仍用 `stream-one`。
-- 安装时会问分享链接是否包含 xmux 的 `extra` 参数（默认不包含，非交互用 `XMUX=y|n`）。v2rayNG 实测可正常导入带 extra 的链接；v2rayN 未确认，如导入后报 closed pipe 就选 n，改在节点编辑页的 XHTTP Extra 框里手动填 `{"xmux":{"maxConcurrency":"8-16","hMaxReusableSecs":"1800-3600"}}`；不要再开客户端的旧式 Mux 开关。
+- 安装时会问分享链接是否包含 xmux 的 `extra` 参数（默认不包含，非交互用 `XMUX=y|n`）。v2rayN/v2rayNG 实测均可正常导入带 extra 的链接 `{"xmux":{"maxConcurrency":"8-16","hMaxReusableSecs":"1800-3600"}}`；不要再开客户端的旧式 Mux 开关。
 
 ## 常用操作
 
@@ -51,6 +51,8 @@ systemctl status xhttp-argo-xray xhttp-argo-cloudflared
 journalctl -u xhttp-argo-cloudflared -f   # 看隧道是否连上
 cat /usr/local/etc/xhttp-argo/nodes.txt   # 找回分享链接
 ```
+
+安装后脚本会把自己装成快捷命令 `xa`（大写 `XA` 同样可用），以后运行 `xa` 即可重装/卸载。
 
 卸载：
 
