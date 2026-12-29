@@ -1,0 +1,233 @@
+#!/usr/bin/env bash
+# xhttp-argo: one-shot installer for
+#   1) VLESS + XHTTP + Reality        (direct, public port)
+#   2) VLESS + XHTTP + TLS via a fixed Cloudflare Argo tunnel (localhost only)
+#
+# Design choices:
+#   - Official Xray-core and cloudflared binaries only, SHA-256 verified.
+#   - No third-party scripts are downloaded or executed.
+#   - The Argo origin inbound listens on 127.0.0.1 only, so it cannot be
+#     reached directly from the internet even without firewall rules.
+#   - Secrets (UUIDs, Reality private key, tunnel token) are stored in
+#     root-only files (mode 600). The token is passed via environment file,
+#     not on the command line.
+#
+# Usage:
+#   sudo bash install.sh
+# Non-interactive (all optional except the three marked *):
+#   SNI=www.example.com ARGO_TOKEN=... CF_DOMAIN=x.example.com sudo -E bash install.sh
+#   REALITY_PORT=443 ARGO_PORT=8443 NODE_NAME=my-vps
+set -euo pipefail
+umask 077
+
+# ---------------------------------------------------------------- prompts
+ask() { # ask VAR "prompt" "default"
+  local var="$1" prompt="$2" def="${3:-}" val="${!1:-}"
+  if [ -z "$val" ]; then
+    if [ -n "$def" ]; then read -r -p "$prompt [$def]: " val; val="${val:-$def}"
+    else read -r -p "$prompt: " val; fi
+  fi
+  printf -v "$var" '%s' "$val"
+}
+ask_secret() { # ask_secret VAR "prompt"
+  local var="$1" prompt="$2" val="${!1:-}"
+  if [ -z "$val" ]; then read -r -s -p "$prompt: " val; echo; fi
+  printf -v "$var" '%s' "$val"
+}
+
+[ "$(id -u)" -eq 0 ] || { echo "请用 root 运行: sudo bash install.sh" >&2; exit 1; }
+command -v systemctl >/dev/null || { echo "需要 systemd。" >&2; exit 1; }
+
+ask        SNI          "Reality 伪装 SNI (须支持 TLS1.3/H2, 如 www.analog.com)" "www.analog.com"
+ask        CF_DOMAIN    "Cloudflare 隧道域名 (如 x.example.com, 须已在 Zero Trust 里指向 https://127.0.0.1:ARGO_PORT)"
+ask_secret ARGO_TOKEN   "Argo 固定隧道 Token (输入不回显)"
+ask        REALITY_PORT "Reality 直连端口" "443"
+ask        ARGO_PORT    "Argo 源站本地端口" "8443"
+ask        NODE_NAME    "节点名前缀" "$(hostname -s 2>/dev/null || echo vps)"
+
+# ---------------------------------------------------------------- validate
+domain_re='^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)+$'
+[[ "$SNI" =~ $domain_re ]]       || { echo "SNI 格式不正确: $SNI" >&2; exit 1; }
+[[ "$CF_DOMAIN" =~ $domain_re ]] || { echo "域名格式不正确: $CF_DOMAIN" >&2; exit 1; }
+[ -n "$ARGO_TOKEN" ]             || { echo "Argo Token 不能为空。" >&2; exit 1; }
+for p in "$REALITY_PORT" "$ARGO_PORT"; do
+  [[ "$p" =~ ^[0-9]+$ ]] && [ "$p" -ge 1 ] && [ "$p" -le 65535 ] || { echo "端口不正确: $p" >&2; exit 1; }
+done
+[ "$REALITY_PORT" != "$ARGO_PORT" ] || { echo "两个端口不能相同。" >&2; exit 1; }
+
+case "$(uname -m)" in
+  x86_64)        XRAY_ASSET="Xray-linux-64.zip";        CF_ASSET="cloudflared-linux-amd64" ;;
+  aarch64|arm64) XRAY_ASSET="Xray-linux-arm64-v8a.zip"; CF_ASSET="cloudflared-linux-arm64" ;;
+  *) echo "不支持的架构: $(uname -m)" >&2; exit 1 ;;
+esac
+
+# ---------------------------------------------------------------- deps
+export DEBIAN_FRONTEND=noninteractive
+if command -v apt-get >/dev/null; then
+  apt-get update -qq
+  apt-get install -y -qq curl unzip openssl ca-certificates jq >/dev/null
+elif command -v dnf >/dev/null; then
+  dnf install -y -q curl unzip openssl ca-certificates jq >/dev/null
+else
+  echo "仅支持 Debian/Ubuntu/CentOS 系 (apt/dnf)。" >&2; exit 1
+fi
+
+# ---------------------------------------------------------------- download helpers
+# Resolve a release asset's download URL and sha256 digest from the GitHub API.
+gh_asset() { # gh_asset OWNER/REPO ASSET_NAME -> "url sha256"
+  curl -fsSL "https://api.github.com/repos/$1/releases/latest" \
+    | jq -r --arg n "$2" '.assets[] | select(.name==$n)
+        | "\(.browser_download_url) \(.digest // "" | sub("^sha256:";""))"'
+}
+fetch_verified() { # fetch_verified OWNER/REPO ASSET DEST
+  local line url sha
+  line="$(gh_asset "$1" "$2")"
+  url="${line%% *}"; sha="${line##* }"
+  [ -n "$url" ] && [ -n "$sha" ] || { echo "无法取得 $2 的下载地址/摘要。" >&2; exit 1; }
+  curl -fsSL -o "$3" "$url"
+  echo "$sha  $3" | sha256sum -c - >/dev/null || { echo "$2 SHA-256 校验失败, 已中止。" >&2; exit 1; }
+  echo "已下载并校验: $2"
+}
+
+TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
+fetch_verified "XTLS/Xray-core" "$XRAY_ASSET" "$TMP/xray.zip"
+fetch_verified "cloudflare/cloudflared" "$CF_ASSET" "$TMP/cloudflared"
+unzip -q -o "$TMP/xray.zip" xray geoip.dat geosite.dat -d "$TMP"
+install -m 0755 "$TMP/xray" /usr/local/bin/xray
+install -m 0755 "$TMP/cloudflared" /usr/local/bin/cloudflared
+
+# ---------------------------------------------------------------- generate secrets
+DIR=/usr/local/etc/xhttp-argo
+mkdir -p "$DIR"; chmod 700 "$DIR"
+install -m 0644 "$TMP/geoip.dat" "$TMP/geosite.dat" "$DIR/"
+[ -f "$DIR/config.json" ] && cp -a "$DIR/config.json" "$DIR/config.json.bak.$(date +%Y%m%d%H%M%S)"
+
+UUID_REALITY="$(/usr/local/bin/xray uuid)"
+UUID_ARGO="$(/usr/local/bin/xray uuid)"
+KEYS="$(/usr/local/bin/xray x25519)"
+PRIV="$(awk -F': ' '/PrivateKey|Private key/{print $2}' <<<"$KEYS")"
+PUB="$(awk -F': ' '/PublicKey|Public key|Password/{print $2}' <<<"$KEYS")"
+[ -n "$PRIV" ] && [ -n "$PUB" ] || { echo "生成 Reality 密钥失败。" >&2; exit 1; }
+SID="$(openssl rand -hex 4)"
+PATH_REALITY="/$(openssl rand -hex 6)"
+PATH_ARGO="/$(openssl rand -hex 6)"
+
+# Self-signed origin cert for the Argo inbound (Cloudflare side: No TLS Verify).
+openssl req -x509 -newkey rsa:2048 -nodes -days 3650 \
+  -keyout "$DIR/argo.key" -out "$DIR/argo.crt" -subj "/CN=$CF_DOMAIN" \
+  -addext "subjectAltName=DNS:$CF_DOMAIN" >/dev/null 2>&1
+chmod 600 "$DIR/argo.key" "$DIR/argo.crt"
+
+jq -n \
+  --argjson rp "$REALITY_PORT" --argjson ap "$ARGO_PORT" \
+  --arg ur "$UUID_REALITY" --arg ua "$UUID_ARGO" \
+  --arg sni "$SNI" --arg priv "$PRIV" --arg sid "$SID" \
+  --arg pr "$PATH_REALITY" --arg pa "$PATH_ARGO" \
+  --arg dom "$CF_DOMAIN" --arg dir "$DIR" '
+{
+  log: { loglevel: "warning" },
+  inbounds: [
+    {
+      tag: "xhttp-reality", listen: "::", port: $rp, protocol: "vless",
+      settings: { clients: [{ id: $ur, flow: "" }], decryption: "none" },
+      streamSettings: {
+        network: "xhttp", security: "reality",
+        realitySettings: {
+          show: false, target: ($sni + ":443"), xver: 0,
+          serverNames: [$sni], privateKey: $priv, shortIds: [$sid]
+        },
+        xhttpSettings: { path: $pr, mode: "stream-one" }
+      },
+      sniffing: { enabled: true, destOverride: ["http", "tls", "quic"] }
+    },
+    {
+      tag: "xhttp-argo", listen: "127.0.0.1", port: $ap, protocol: "vless",
+      settings: { clients: [{ id: $ua, flow: "" }], decryption: "none" },
+      streamSettings: {
+        network: "xhttp", security: "tls",
+        tlsSettings: {
+          alpn: ["h2"],
+          certificates: [{ certificateFile: ($dir + "/argo.crt"), keyFile: ($dir + "/argo.key") }]
+        },
+        xhttpSettings: { host: $dom, path: $pa, mode: "stream-one" }
+      },
+      sniffing: { enabled: true, destOverride: ["http", "tls", "quic"] }
+    }
+  ],
+  outbounds: [
+    { tag: "direct", protocol: "freedom" },
+    { tag: "block", protocol: "blackhole" }
+  ],
+  routing: { rules: [
+    { type: "field", ip: ["geoip:private"], outboundTag: "block" }
+  ] }
+}' > "$DIR/config.json"
+chmod 600 "$DIR/config.json"
+XRAY_LOCATION_ASSET="$DIR" /usr/local/bin/xray run -test -c "$DIR/config.json" >/dev/null \
+  || { echo "Xray 配置校验失败。" >&2; exit 1; }
+
+# ---------------------------------------------------------------- services
+cat > /etc/systemd/system/xhttp-argo-xray.service <<EOF
+[Unit]
+Description=Xray (VLESS+XHTTP Reality + Argo origin)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Environment=XRAY_LOCATION_ASSET=$DIR
+ExecStart=/usr/local/bin/xray run -c $DIR/config.json
+Restart=on-failure
+RestartSec=3
+LimitNOFILE=1048576
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+printf 'TUNNEL_TOKEN=%s\n' "$ARGO_TOKEN" > "$DIR/cloudflared.env"
+chmod 600 "$DIR/cloudflared.env"
+cat > /etc/systemd/system/xhttp-argo-cloudflared.service <<EOF
+[Unit]
+Description=cloudflared (fixed Argo tunnel)
+After=network-online.target xhttp-argo-xray.service
+Wants=network-online.target
+
+[Service]
+EnvironmentFile=$DIR/cloudflared.env
+ExecStart=/usr/local/bin/cloudflared tunnel --protocol http2 --no-autoupdate run
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+systemctl daemon-reload
+systemctl enable --now xhttp-argo-xray.service xhttp-argo-cloudflared.service
+
+# Open the Reality port if ufw is active (Argo origin is localhost-only).
+if command -v ufw >/dev/null && ufw status 2>/dev/null | grep -q "Status: active"; then
+  ufw allow "$REALITY_PORT/tcp" >/dev/null || true
+fi
+
+# ---------------------------------------------------------------- share links
+SERVER_IP="$(curl -fsS4 --max-time 5 https://icanhazip.com 2>/dev/null || curl -fsS6 --max-time 5 https://icanhazip.com 2>/dev/null || echo YOUR_SERVER_IP)"
+LINK_REALITY="vless://${UUID_REALITY}@${SERVER_IP}:${REALITY_PORT}?security=reality&encryption=none&pbk=${PUB}&fp=chrome&type=xhttp&mode=stream-one&path=${PATH_REALITY}&sni=${SNI}&sid=${SID}#${NODE_NAME}-XHTTP-Reality"
+LINK_ARGO="vless://${UUID_ARGO}@${CF_DOMAIN}:443?security=tls&encryption=none&type=xhttp&mode=stream-one&path=${PATH_ARGO}&host=${CF_DOMAIN}&sni=${CF_DOMAIN}&fp=chrome&alpn=h2#${NODE_NAME}-XHTTP-Argo"
+
+{
+  echo "Reality 直连: $LINK_REALITY"
+  echo "Argo 固定隧道: $LINK_ARGO"
+} | tee "$DIR/nodes.txt"
+chmod 600 "$DIR/nodes.txt"
+
+cat <<EOF
+
+完成。提醒:
+1. Cloudflare Zero Trust 里该隧道的 Public Hostname 须为 $CF_DOMAIN,
+   Service 填 https://127.0.0.1:$ARGO_PORT, 并打开 No TLS Verify。
+2. Reality 节点连服务器 IP:$REALITY_PORT (防火墙/安全组需放行 TCP $REALITY_PORT)。
+3. 两个 UUID 不同: Argo 的 UUID 会暴露给 Cloudflare, 泄露只影响备用节点。
+4. 链接保存在 $DIR/nodes.txt (600)。卸载: systemctl disable --now
+   xhttp-argo-xray xhttp-argo-cloudflared, 再删 $DIR 与两个 service 文件。
+EOF
