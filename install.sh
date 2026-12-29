@@ -76,9 +76,14 @@ uninstall() {
 
 case "${1:-}" in
   uninstall) uninstall "${2:-}"; exit 0 ;;
+  show|nodes|cat)
+    if [ -f "$DIR/nodes.txt" ]; then cat "$DIR/nodes.txt"
+    else echo "未找到节点链接 ($DIR/nodes.txt), 可能尚未安装。"; exit 1; fi
+    exit 0 ;;
   -h|--help)
     echo "用法: sudo bash install.sh            # 安装 (交互)"
     echo "      sudo bash install.sh uninstall [--purge]"
+    echo "      xa show    # 查看节点链接"
     exit 0 ;;
   "") ;;
   *) echo "未知参数: $1 (可用: uninstall, --help)" >&2; exit 1 ;;
