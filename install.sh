@@ -303,7 +303,8 @@ WantedBy=multi-user.target
 EOF
 
 systemctl daemon-reload
-systemctl enable --now xhttp-argo-xray.service xhttp-argo-cloudflared.service
+systemctl enable xhttp-argo-xray.service xhttp-argo-cloudflared.service
+systemctl restart xhttp-argo-xray.service xhttp-argo-cloudflared.service
 
 # Open the Reality port if ufw is active (Argo origin is localhost-only).
 if command -v ufw >/dev/null && ufw status 2>/dev/null | grep -q "Status: active"; then
