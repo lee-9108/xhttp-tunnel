@@ -319,8 +319,8 @@ for _u in https://icanhazip.com https://api.ipify.org https://ifconfig.me/ip htt
 done
 [ -n "$SERVER_IP" ] || SERVER_IP="$(hostname -I 2>/dev/null | awk '{print $1}')"
 [ -n "$SERVER_IP" ] || SERVER_IP="YOUR_SERVER_IP"
-LINK_REALITY="vless://${UUID_REALITY}@${SERVER_IP}:${REALITY_PORT}?security=reality&encryption=${ENC_REALITY}&pbk=${PUB}&fp=chrome&type=xhttp&mode=stream-one&path=${PATH_REALITY}&sni=${SNI}&sid=${SID}&extra=%7B%22xmux%22%3A%7B%22maxConcurrency%22%3A%228-16%22%2C%22hMaxReusableSecs%22%3A%221800-3600%22%7D%7D#${NODE_NAME}-XHTTP-Reality"
-LINK_ARGO="vless://${UUID_ARGO}@${CF_DOMAIN}:443?security=tls&encryption=${ENC_ARGO}&type=xhttp&mode=packet-up&path=${PATH_ARGO}&host=${CF_DOMAIN}&sni=${CF_DOMAIN}&fp=chrome&alpn=h2&extra=%7B%22xmux%22%3A%7B%22maxConcurrency%22%3A%228-16%22%2C%22hMaxReusableSecs%22%3A%221800-3600%22%7D%7D#${NODE_NAME}-XHTTP-Argo"
+LINK_REALITY="vless://${UUID_REALITY}@${SERVER_IP}:${REALITY_PORT}?security=reality&encryption=${ENC_REALITY}&pbk=${PUB}&fp=chrome&type=xhttp&mode=stream-one&path=${PATH_REALITY}&sni=${SNI}&sid=${SID}#${NODE_NAME}-XHTTP-Reality"
+LINK_ARGO="vless://${UUID_ARGO}@${CF_DOMAIN}:443?security=tls&encryption=${ENC_ARGO}&type=xhttp&mode=packet-up&path=${PATH_ARGO}&host=${CF_DOMAIN}&sni=${CF_DOMAIN}&fp=chrome&alpn=h2#${NODE_NAME}-XHTTP-Argo"
 
 {
   echo "Reality 直连: $LINK_REALITY"
