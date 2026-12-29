@@ -311,7 +311,14 @@ if command -v ufw >/dev/null && ufw status 2>/dev/null | grep -q "Status: active
 fi
 
 # ---------------------------------------------------------------- share links
-SERVER_IP="$(curl -fsS4 --max-time 5 https://icanhazip.com 2>/dev/null || curl -fsS6 --max-time 5 https://icanhazip.com 2>/dev/null || echo YOUR_SERVER_IP)"
+SERVER_IP=""
+for _u in https://icanhazip.com https://api.ipify.org https://ifconfig.me/ip https://ipinfo.io/ip; do
+  SERVER_IP="$(curl -fsS4 --max-time 5 "$_u" 2>/dev/null | tr -d '[:space:]')"
+  echo "$SERVER_IP" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' && break
+  SERVER_IP=""
+done
+[ -n "$SERVER_IP" ] || SERVER_IP="$(hostname -I 2>/dev/null | awk '{print $1}')"
+[ -n "$SERVER_IP" ] || SERVER_IP="YOUR_SERVER_IP"
 LINK_REALITY="vless://${UUID_REALITY}@${SERVER_IP}:${REALITY_PORT}?security=reality&encryption=${ENC_REALITY}&pbk=${PUB}&fp=chrome&type=xhttp&mode=stream-one&path=${PATH_REALITY}&sni=${SNI}&sid=${SID}&extra=%7B%22xmux%22%3A%7B%22maxConcurrency%22%3A%228-16%22%2C%22hMaxReusableSecs%22%3A%221800-3600%22%7D%7D#${NODE_NAME}-XHTTP-Reality"
 LINK_ARGO="vless://${UUID_ARGO}@${CF_DOMAIN}:443?security=tls&encryption=${ENC_ARGO}&type=xhttp&mode=packet-up&path=${PATH_ARGO}&host=${CF_DOMAIN}&sni=${CF_DOMAIN}&fp=chrome&alpn=h2&extra=%7B%22xmux%22%3A%7B%22maxConcurrency%22%3A%228-16%22%2C%22hMaxReusableSecs%22%3A%221800-3600%22%7D%7D#${NODE_NAME}-XHTTP-Argo"
 
