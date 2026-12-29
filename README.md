@@ -24,11 +24,13 @@ curl -fsSL https://raw.githubusercontent.com/lee-9108/xhttp-tunnel/main/install.
 sudo bash install.sh
 ```
 
-安装时会依次询问：Reality 伪装 SNI、Cloudflare 隧道域名、Argo Token（不回显）、两个端口、节点名前缀。也可以非交互运行：
+安装时会依次询问：Reality 伪装 SNI、Cloudflare 隧道域名、Argo Token（不回显）、两个端口、节点名前缀，以及是否启用 VLESS Encryption（enc）。也可以非交互运行：
 
 ```bash
 SNI=www.analog.com CF_DOMAIN=x.example.com ARGO_TOKEN=<token> sudo -E bash install.sh
 ```
+
+enc 是 VLESS 层的端到端加密（`mlkem768x25519plus`）。安装时四选一：只给 Argo 节点加（默认，推荐——Cloudflare 终结 TLS 后也看不到明文 UUID 和目标地址）、两个都加、只给 Reality 加、都不加。非交互用 `ENC=none|argo|reality|both`。注意 enc 需要较新的 Xray / mihomo 客户端，sing-box 系客户端多不支持。
 
 装完输出两条分享链接，同时保存在 `/usr/local/etc/xhttp-argo/nodes.txt`（600）。
 
@@ -36,7 +38,7 @@ SNI=www.analog.com CF_DOMAIN=x.example.com ARGO_TOKEN=<token> sudo -E bash insta
 
 - 只下载官方 Xray-core 与 cloudflared，且用 GitHub API 提供的 SHA-256 摘要校验后才安装；不执行任何第三方脚本。
 - Argo 源站入站只监听 `127.0.0.1`，外部无法绕过隧道直连源站，无需额外防火墙规则。
-- 两个节点使用不同 UUID：Argo 节点的 UUID 会暴露给 Cloudflare，泄露只影响备用节点。
+- 两个节点使用不同 UUID，enc 密钥对也各自独立；默认给 Argo 节点启用 enc，Cloudflare 看不到明文 UUID 与目标地址。
 - 配置、私钥、Token 均为 root-only（600）；Token 通过 EnvironmentFile 传递，不出现在进程命令行里。
 - 客户端连 Argo 节点时走 Cloudflare 正规证书，不要开启跳过证书验证。
 

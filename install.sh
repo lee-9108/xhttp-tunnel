@@ -17,6 +17,7 @@
 # Non-interactive (all optional except the three marked *):
 #   SNI=www.example.com ARGO_TOKEN=... CF_DOMAIN=x.example.com sudo -E bash install.sh
 #   REALITY_PORT=443 ARGO_PORT=8443 NODE_NAME=my-vps
+#   ENC=none|argo|reality|both   (VLESS Encryption, default: argo)
 set -euo pipefail
 umask 077
 
@@ -45,6 +46,21 @@ ask        REALITY_PORT "Reality 直连端口" "443"
 ask        ARGO_PORT    "Argo 源站本地端口" "8443"
 ask        NODE_NAME    "节点名前缀" "$(hostname -s 2>/dev/null || echo vps)"
 
+# VLESS Encryption (enc): extra end-to-end layer inside VLESS.
+# Most valuable on the Argo node, where Cloudflare terminates TLS.
+if [ -z "${ENC:-}" ]; then
+  echo "是否启用 VLESS Encryption (enc)? 需较新 Xray/mihomo 客户端, sing-box 系多不支持。"
+  echo "  1) 只给 Argo 节点加 (推荐: 防 Cloudflare 看到明文 UUID/目标)"
+  echo "  2) 两个节点都加"
+  echo "  3) 只给 Reality 节点加"
+  echo "  4) 都不加"
+  read -r -p "请选择 [1]: " enc_choice
+  case "${enc_choice:-1}" in
+    1) ENC=argo ;; 2) ENC=both ;; 3) ENC=reality ;; 4) ENC=none ;;
+    *) echo "无效选择: $enc_choice" >&2; exit 1 ;;
+  esac
+fi
+
 # ---------------------------------------------------------------- validate
 domain_re='^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)+$'
 [[ "$SNI" =~ $domain_re ]]       || { echo "SNI 格式不正确: $SNI" >&2; exit 1; }
@@ -54,6 +70,7 @@ for p in "$REALITY_PORT" "$ARGO_PORT"; do
   [[ "$p" =~ ^[0-9]+$ ]] && [ "$p" -ge 1 ] && [ "$p" -le 65535 ] || { echo "端口不正确: $p" >&2; exit 1; }
 done
 [ "$REALITY_PORT" != "$ARGO_PORT" ] || { echo "两个端口不能相同。" >&2; exit 1; }
+case "$ENC" in none|argo|reality|both) ;; *) echo "ENC 须为 none|argo|reality|both: $ENC" >&2; exit 1 ;; esac
 
 case "$(uname -m)" in
   x86_64)        XRAY_ASSET="Xray-linux-64.zip";        CF_ASSET="cloudflared-linux-amd64" ;;
@@ -112,6 +129,26 @@ SID="$(openssl rand -hex 4)"
 PATH_REALITY="/$(openssl rand -hex 6)"
 PATH_ARGO="/$(openssl rand -hex 6)"
 
+# VLESS Encryption key pairs (one per node, never shared between nodes).
+# `xray vlessenc` prints two pairs (X25519 auth, then ML-KEM-768 auth);
+# we take the X25519 pair: ephemeral exchange is post-quantum either way,
+# and the client string stays short enough for share links.
+gen_enc() { # gen_enc -> "decryption encryption"
+  /usr/local/bin/xray vlessenc | awk -F'"' '
+    /"decryption"/ && !d { d=$4 }
+    /"encryption"/ && !e { e=$4 }
+    END { if (d && e) print d, e }'
+}
+DEC_REALITY="none"; ENC_REALITY="none"; DEC_ARGO="none"; ENC_ARGO="none"
+if [ "$ENC" = "reality" ] || [ "$ENC" = "both" ]; then
+  read -r DEC_REALITY ENC_REALITY <<<"$(gen_enc)"
+  [ -n "${DEC_REALITY:-}" ] && [ -n "${ENC_REALITY:-}" ] || { echo "生成 enc 密钥失败 (Reality)。" >&2; exit 1; }
+fi
+if [ "$ENC" = "argo" ] || [ "$ENC" = "both" ]; then
+  read -r DEC_ARGO ENC_ARGO <<<"$(gen_enc)"
+  [ -n "${DEC_ARGO:-}" ] && [ -n "${ENC_ARGO:-}" ] || { echo "生成 enc 密钥失败 (Argo)。" >&2; exit 1; }
+fi
+
 # Self-signed origin cert for the Argo inbound (Cloudflare side: No TLS Verify).
 openssl req -x509 -newkey rsa:2048 -nodes -days 3650 \
   -keyout "$DIR/argo.key" -out "$DIR/argo.crt" -subj "/CN=$CF_DOMAIN" \
@@ -123,13 +160,14 @@ jq -n \
   --arg ur "$UUID_REALITY" --arg ua "$UUID_ARGO" \
   --arg sni "$SNI" --arg priv "$PRIV" --arg sid "$SID" \
   --arg pr "$PATH_REALITY" --arg pa "$PATH_ARGO" \
+  --arg decr "$DEC_REALITY" --arg deca "$DEC_ARGO" \
   --arg dom "$CF_DOMAIN" --arg dir "$DIR" '
 {
   log: { loglevel: "warning" },
   inbounds: [
     {
       tag: "xhttp-reality", listen: "::", port: $rp, protocol: "vless",
-      settings: { clients: [{ id: $ur, flow: "" }], decryption: "none" },
+      settings: { clients: [{ id: $ur, flow: "" }], decryption: $decr },
       streamSettings: {
         network: "xhttp", security: "reality",
         realitySettings: {
@@ -142,7 +180,7 @@ jq -n \
     },
     {
       tag: "xhttp-argo", listen: "127.0.0.1", port: $ap, protocol: "vless",
-      settings: { clients: [{ id: $ua, flow: "" }], decryption: "none" },
+      settings: { clients: [{ id: $ua, flow: "" }], decryption: $deca },
       streamSettings: {
         network: "xhttp", security: "tls",
         tlsSettings: {
@@ -212,8 +250,8 @@ fi
 
 # ---------------------------------------------------------------- share links
 SERVER_IP="$(curl -fsS4 --max-time 5 https://icanhazip.com 2>/dev/null || curl -fsS6 --max-time 5 https://icanhazip.com 2>/dev/null || echo YOUR_SERVER_IP)"
-LINK_REALITY="vless://${UUID_REALITY}@${SERVER_IP}:${REALITY_PORT}?security=reality&encryption=none&pbk=${PUB}&fp=chrome&type=xhttp&mode=stream-one&path=${PATH_REALITY}&sni=${SNI}&sid=${SID}#${NODE_NAME}-XHTTP-Reality"
-LINK_ARGO="vless://${UUID_ARGO}@${CF_DOMAIN}:443?security=tls&encryption=none&type=xhttp&mode=stream-one&path=${PATH_ARGO}&host=${CF_DOMAIN}&sni=${CF_DOMAIN}&fp=chrome&alpn=h2#${NODE_NAME}-XHTTP-Argo"
+LINK_REALITY="vless://${UUID_REALITY}@${SERVER_IP}:${REALITY_PORT}?security=reality&encryption=${ENC_REALITY}&pbk=${PUB}&fp=chrome&type=xhttp&mode=stream-one&path=${PATH_REALITY}&sni=${SNI}&sid=${SID}#${NODE_NAME}-XHTTP-Reality"
+LINK_ARGO="vless://${UUID_ARGO}@${CF_DOMAIN}:443?security=tls&encryption=${ENC_ARGO}&type=xhttp&mode=stream-one&path=${PATH_ARGO}&host=${CF_DOMAIN}&sni=${CF_DOMAIN}&fp=chrome&alpn=h2#${NODE_NAME}-XHTTP-Argo"
 
 {
   echo "Reality 直连: $LINK_REALITY"
@@ -227,7 +265,7 @@ cat <<EOF
 1. Cloudflare Zero Trust 里该隧道的 Public Hostname 须为 $CF_DOMAIN,
    Service 填 https://127.0.0.1:$ARGO_PORT, 并打开 No TLS Verify。
 2. Reality 节点连服务器 IP:$REALITY_PORT (防火墙/安全组需放行 TCP $REALITY_PORT)。
-3. 两个 UUID 不同: Argo 的 UUID 会暴露给 Cloudflare, 泄露只影响备用节点。
+3. 两个 UUID 不同。enc 模式: $ENC (argo/both 时 Cloudflare 看不到明文 UUID/目标)。
 4. 链接保存在 $DIR/nodes.txt (600)。卸载: systemctl disable --now
    xhttp-argo-xray xhttp-argo-cloudflared, 再删 $DIR 与两个 service 文件。
 EOF
