@@ -397,6 +397,8 @@ done
 LINK_REALITY="vless://${UUID_REALITY}@${SERVER_IP}:${REALITY_PORT}?security=reality&encryption=${ENC_REALITY}&pbk=${PUB}&fp=chrome&type=xhttp&mode=stream-one&path=${PATH_REALITY}&sni=${SNI}&sid=${SID}${EXTRA_PARAM}#${NODE_NAME}-XHTTP-Reality"
 LINK_ARGO="vless://${UUID_ARGO}@${CF_DOMAIN}:443?security=tls&encryption=${ENC_ARGO}&type=xhttp&mode=packet-up&path=${PATH_ARGO}&host=${CF_DOMAIN}&sni=${CF_DOMAIN}&fp=chrome&alpn=h2${EXTRA_PARAM}#${NODE_NAME}-XHTTP-Argo"
 
+echo
+echo "===== 节点链接 ====="
 {
   [ "$WANT_REALITY" -eq 1 ] && echo "Reality 直连: $LINK_REALITY"
   [ "$WANT_ARGO" -eq 1 ] && echo "Argo 固定隧道: $LINK_ARGO"

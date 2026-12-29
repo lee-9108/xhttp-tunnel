@@ -32,7 +32,7 @@ SNI=www.analog.com CF_DOMAIN=x.example.com ARGO_TOKEN=<token> sudo -E bash insta
 
 enc 是 VLESS 层的端到端加密（`mlkem768x25519plus`）。安装时四选一：只给 Argo 节点加（默认，推荐——Cloudflare 终结 TLS 后也看不到明文 UUID 和目标地址）、两个都加、只给 Reality 加、都不加。非交互用 `ENC=none|argo|reality|both`。注意 enc 需要较新的 Xray / mihomo 客户端，sing-box 系客户端多不支持。
 
-装完输出两条分享链接，同时保存在 `/usr/local/etc/xhttp-argo/nodes.txt`（600）。
+装完自动显示节点链接，同时保存在 `/usr/local/etc/xhttp-argo/nodes.txt`（600）。
 
 ## 安全设计
 
@@ -52,7 +52,11 @@ journalctl -u xhttp-argo-cloudflared -f   # 看隧道是否连上
 cat /usr/local/etc/xhttp-argo/nodes.txt   # 找回分享链接
 ```
 
-安装后脚本会把自己装成快捷命令 `xa`（大写 `XA` 同样可用），以后运行 `xa` 即可重装/卸载。
+安装后脚本会把自己装成快捷命令 `xa`（大写 `XA` 同样可用）：
+
+- `xa` — 打开菜单（重装 / 卸载 / 退出）
+- `xa show` — 显示已安装的节点链接（等同 `cat /usr/local/etc/xhttp-argo/nodes.txt`）
+- `xa uninstall [--purge]` — 卸载
 
 卸载：
 
