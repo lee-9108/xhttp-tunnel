@@ -151,7 +151,7 @@ if [ -z "${ENC:-}" ]; then
 fi
 
 if [ -z "${XMUX:-}" ]; then
-  read -r -e -p "分享链接是否包含 xmux 连接池参数 (extra)? 注意 v2rayN 导入带 extra 的链接可能报 closed pipe [y/N]: " xmux_yn
+  read -r -e -p "分享链接是否包含 xmux 连接池参数 (extra)? v2rayNG 实测可正常导入 [y/N]: " xmux_yn
   case "$xmux_yn" in y|Y|yes|YES) XMUX=y ;; *) XMUX=n ;; esac
 fi
 case "$XMUX" in y|n) ;; *) echo "XMUX 须为 y|n: $XMUX" >&2; exit 1 ;; esac
