@@ -17,6 +17,7 @@
 # Non-interactive (all optional except the three marked *):
 #   SNI=www.example.com ARGO_TOKEN=... CF_DOMAIN=x.example.com sudo -E bash install.sh
 #   REALITY_PORT=443 ARGO_PORT=8443 NODE_NAME=my-vps
+#   MODE=both|reality|argo       (which nodes to install, default: both)
 #   ENC=none|argo|reality|both   (VLESS Encryption, default: argo)
 # Uninstall:
 #   sudo bash install.sh uninstall          (keep xray/cloudflared binaries)
@@ -98,37 +99,70 @@ if [ -f "$DIR/config.json" ] && [ -z "${SNI:-}${CF_DOMAIN:-}${ARGO_TOKEN:-}" ]; 
   esac
 fi
 
-ask        SNI          "Reality 伪装 SNI (须支持 TLS1.3/H2, 如 www.analog.com)" "www.analog.com"
-ask        CF_DOMAIN    "Cloudflare 隧道域名 (如 x.example.com, 须已在 Zero Trust 里指向 https://127.0.0.1:ARGO_PORT)"
-ask_secret ARGO_TOKEN   "Argo 固定隧道 Token (输入不回显)"
-ask        REALITY_PORT "Reality 直连端口" "443"
-ask        ARGO_PORT    "Argo 源站本地端口" "8443"
-ask        NODE_NAME    "节点名前缀" "$(hostname -s 2>/dev/null || echo vps)"
+if [ -z "${MODE:-}" ]; then
+  echo "安装哪些节点?"
+  echo "  1) 两个都装: Reality 直连 + Argo 固定隧道 (默认)"
+  echo "  2) 只装 Reality 直连"
+  echo "  3) 只装 Argo 固定隧道"
+  read -r -p "请选择 [1]: " mode_choice
+  case "${mode_choice:-1}" in
+    1) MODE=both ;; 2) MODE=reality ;; 3) MODE=argo ;;
+    *) echo "无效选择: $mode_choice" >&2; exit 1 ;;
+  esac
+fi
+case "$MODE" in both|reality|argo) ;; *) echo "MODE 须为 both|reality|argo: $MODE" >&2; exit 1 ;; esac
+WANT_REALITY=0; WANT_ARGO=0
+[ "$MODE" = "both" ] || [ "$MODE" = "reality" ] && WANT_REALITY=1
+[ "$MODE" = "both" ] || [ "$MODE" = "argo" ] && WANT_ARGO=1
+
+SNI="${SNI:-www.analog.com}"; CF_DOMAIN="${CF_DOMAIN:-}"; ARGO_TOKEN="${ARGO_TOKEN:-}"
+REALITY_PORT="${REALITY_PORT:-443}"; ARGO_PORT="${ARGO_PORT:-8443}"
+if [ "$WANT_REALITY" -eq 1 ]; then
+  ask SNI "Reality 伪装 SNI (须支持 TLS1.3/H2, 如 www.analog.com)" "www.analog.com"
+  ask REALITY_PORT "Reality 直连端口" "443"
+fi
+if [ "$WANT_ARGO" -eq 1 ]; then
+  ask        CF_DOMAIN  "Cloudflare 隧道域名 (如 x.example.com, 须已在 Zero Trust 里指向 https://127.0.0.1:ARGO_PORT)"
+  ask_secret ARGO_TOKEN "Argo 固定隧道 Token (输入不回显)"
+  ask        ARGO_PORT  "Argo 源站本地端口" "8443"
+fi
+ask NODE_NAME "节点名前缀" "$(hostname -s 2>/dev/null || echo vps)"
 
 # VLESS Encryption (enc): extra end-to-end layer inside VLESS.
 # Most valuable on the Argo node, where Cloudflare terminates TLS.
 if [ -z "${ENC:-}" ]; then
-  echo "是否启用 VLESS Encryption (enc)? 需较新 Xray/mihomo 客户端, sing-box 系多不支持。"
-  echo "  1) 只给 Argo 节点加 (推荐: 防 Cloudflare 看到明文 UUID/目标)"
-  echo "  2) 两个节点都加"
-  echo "  3) 只给 Reality 节点加"
-  echo "  4) 都不加"
-  read -r -p "请选择 [1]: " enc_choice
-  case "${enc_choice:-1}" in
-    1) ENC=argo ;; 2) ENC=both ;; 3) ENC=reality ;; 4) ENC=none ;;
-    *) echo "无效选择: $enc_choice" >&2; exit 1 ;;
-  esac
+  if [ "$MODE" = "both" ]; then
+    echo "是否启用 VLESS Encryption (enc)? 需较新 Xray/mihomo 客户端, sing-box 系多不支持。"
+    echo "  1) 只给 Argo 节点加 (推荐: 防 Cloudflare 看到明文 UUID/目标)"
+    echo "  2) 两个节点都加"
+    echo "  3) 只给 Reality 节点加"
+    echo "  4) 都不加"
+    read -r -p "请选择 [1]: " enc_choice
+    case "${enc_choice:-1}" in
+      1) ENC=argo ;; 2) ENC=both ;; 3) ENC=reality ;; 4) ENC=none ;;
+      *) echo "无效选择: $enc_choice" >&2; exit 1 ;;
+    esac
+  else
+    read -r -p "是否启用 VLESS Encryption (enc)? 需较新 Xray/mihomo 客户端 [y/N]: " enc_yn
+    case "$enc_yn" in y|Y|yes|YES) ENC="$MODE" ;; *) ENC=none ;; esac
+  fi
 fi
 
 # ---------------------------------------------------------------- validate
 domain_re='^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)+$'
-[[ "$SNI" =~ $domain_re ]]       || { echo "SNI 格式不正确: $SNI" >&2; exit 1; }
-[[ "$CF_DOMAIN" =~ $domain_re ]] || { echo "域名格式不正确: $CF_DOMAIN" >&2; exit 1; }
-[ -n "$ARGO_TOKEN" ]             || { echo "Argo Token 不能为空。" >&2; exit 1; }
+if [ "$WANT_REALITY" -eq 1 ]; then
+  [[ "$SNI" =~ $domain_re ]] || { echo "SNI 格式不正确: $SNI" >&2; exit 1; }
+fi
+if [ "$WANT_ARGO" -eq 1 ]; then
+  [[ "$CF_DOMAIN" =~ $domain_re ]] || { echo "域名格式不正确: $CF_DOMAIN" >&2; exit 1; }
+  [ -n "$ARGO_TOKEN" ] || { echo "Argo Token 不能为空。" >&2; exit 1; }
+fi
 for p in "$REALITY_PORT" "$ARGO_PORT"; do
   [[ "$p" =~ ^[0-9]+$ ]] && [ "$p" -ge 1 ] && [ "$p" -le 65535 ] || { echo "端口不正确: $p" >&2; exit 1; }
 done
-[ "$REALITY_PORT" != "$ARGO_PORT" ] || { echo "两个端口不能相同。" >&2; exit 1; }
+if [ "$MODE" = "both" ]; then
+  [ "$REALITY_PORT" != "$ARGO_PORT" ] || { echo "两个端口不能相同。" >&2; exit 1; }
+fi
 case "$ENC" in none|argo|reality|both) ;; *) echo "ENC 须为 none|argo|reality|both: $ENC" >&2; exit 1 ;; esac
 
 case "$(uname -m)" in
@@ -167,10 +201,14 @@ fetch_verified() { # fetch_verified OWNER/REPO ASSET DEST
 
 TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
 fetch_verified "XTLS/Xray-core" "$XRAY_ASSET" "$TMP/xray.zip"
-fetch_verified "cloudflare/cloudflared" "$CF_ASSET" "$TMP/cloudflared"
+if [ "$WANT_ARGO" -eq 1 ]; then
+  fetch_verified "cloudflare/cloudflared" "$CF_ASSET" "$TMP/cloudflared"
+fi
 unzip -q -o "$TMP/xray.zip" xray geoip.dat geosite.dat -d "$TMP"
 install -m 0755 "$TMP/xray" /usr/local/bin/xray
-install -m 0755 "$TMP/cloudflared" /usr/local/bin/cloudflared
+if [ "$WANT_ARGO" -eq 1 ]; then
+  install -m 0755 "$TMP/cloudflared" /usr/local/bin/cloudflared
+fi
 
 # ---------------------------------------------------------------- generate secrets
 mkdir -p "$DIR"; chmod 700 "$DIR"
@@ -212,10 +250,12 @@ fi
 # public hostnames do not support; packet-up is ordinary GET/POST and passes.
 # Reality stays stream-one (direct connection, no intermediary).
 # Self-signed origin cert for the Argo inbound (Cloudflare side: No TLS Verify).
-openssl req -x509 -newkey rsa:2048 -nodes -days 3650 \
-  -keyout "$DIR/argo.key" -out "$DIR/argo.crt" -subj "/CN=$CF_DOMAIN" \
-  -addext "subjectAltName=DNS:$CF_DOMAIN" >/dev/null 2>&1
-chmod 600 "$DIR/argo.key" "$DIR/argo.crt"
+if [ "$WANT_ARGO" -eq 1 ]; then
+  openssl req -x509 -newkey rsa:2048 -nodes -days 3650 \
+    -keyout "$DIR/argo.key" -out "$DIR/argo.crt" -subj "/CN=$CF_DOMAIN" \
+    -addext "subjectAltName=DNS:$CF_DOMAIN" >/dev/null 2>&1
+  chmod 600 "$DIR/argo.key" "$DIR/argo.crt"
+fi
 
 jq -n \
   --argjson rp "$REALITY_PORT" --argjson ap "$ARGO_PORT" \
@@ -223,11 +263,11 @@ jq -n \
   --arg sni "$SNI" --arg priv "$PRIV" --arg sid "$SID" \
   --arg pr "$PATH_REALITY" --arg pa "$PATH_ARGO" \
   --arg decr "$DEC_REALITY" --arg deca "$DEC_ARGO" \
-  --arg dom "$CF_DOMAIN" --arg dir "$DIR" '
+  --arg dom "$CF_DOMAIN" --arg dir "$DIR" --arg mode "$MODE" '
 {
   log: { loglevel: "warning" },
-  inbounds: [
-    {
+  inbounds: ([
+    (if $mode != "argo" then {
       tag: "xhttp-reality", listen: "::", port: $rp, protocol: "vless",
       settings: { clients: [{ id: $ur, flow: "" }], decryption: $decr },
       streamSettings: {
@@ -239,8 +279,8 @@ jq -n \
         xhttpSettings: { path: $pr, mode: "stream-one" }
       },
       sniffing: { enabled: true, destOverride: ["http", "tls", "quic"] }
-    },
-    {
+    } else empty end),
+    (if $mode != "reality" then {
       tag: "xhttp-argo", listen: "127.0.0.1", port: $ap, protocol: "vless",
       settings: { clients: [{ id: $ua, flow: "" }], decryption: $deca },
       streamSettings: {
@@ -252,8 +292,8 @@ jq -n \
         xhttpSettings: { host: $dom, path: $pa, mode: "auto" }
       },
       sniffing: { enabled: true, destOverride: ["http", "tls", "quic"] }
-    }
-  ],
+    } else empty end)
+  ]),
   outbounds: [
     { tag: "direct", protocol: "freedom" },
     { tag: "block", protocol: "blackhole" }
@@ -284,6 +324,7 @@ LimitNOFILE=1048576
 WantedBy=multi-user.target
 EOF
 
+if [ "$WANT_ARGO" -eq 1 ]; then
 printf 'TUNNEL_TOKEN=%s\n' "$ARGO_TOKEN" > "$DIR/cloudflared.env"
 chmod 600 "$DIR/cloudflared.env"
 cat > /etc/systemd/system/xhttp-argo-cloudflared.service <<EOF
@@ -301,13 +342,20 @@ RestartSec=5
 [Install]
 WantedBy=multi-user.target
 EOF
+fi
 
 systemctl daemon-reload
-systemctl enable xhttp-argo-xray.service xhttp-argo-cloudflared.service
-systemctl restart xhttp-argo-xray.service xhttp-argo-cloudflared.service
+if [ "$WANT_ARGO" -eq 1 ]; then
+  systemctl enable xhttp-argo-xray.service xhttp-argo-cloudflared.service
+  systemctl restart xhttp-argo-xray.service xhttp-argo-cloudflared.service
+else
+  systemctl disable --now xhttp-argo-cloudflared.service 2>/dev/null || true
+  systemctl enable xhttp-argo-xray.service
+  systemctl restart xhttp-argo-xray.service
+fi
 
 # Open the Reality port if ufw is active (Argo origin is localhost-only).
-if command -v ufw >/dev/null && ufw status 2>/dev/null | grep -q "Status: active"; then
+if [ "$WANT_REALITY" -eq 1 ] && command -v ufw >/dev/null && ufw status 2>/dev/null | grep -q "Status: active"; then
   ufw allow "$REALITY_PORT/tcp" >/dev/null || true
 fi
 
@@ -324,18 +372,20 @@ LINK_REALITY="vless://${UUID_REALITY}@${SERVER_IP}:${REALITY_PORT}?security=real
 LINK_ARGO="vless://${UUID_ARGO}@${CF_DOMAIN}:443?security=tls&encryption=${ENC_ARGO}&type=xhttp&mode=packet-up&path=${PATH_ARGO}&host=${CF_DOMAIN}&sni=${CF_DOMAIN}&fp=chrome&alpn=h2#${NODE_NAME}-XHTTP-Argo"
 
 {
-  echo "Reality 直连: $LINK_REALITY"
-  echo "Argo 固定隧道: $LINK_ARGO"
+  [ "$WANT_REALITY" -eq 1 ] && echo "Reality 直连: $LINK_REALITY"
+  [ "$WANT_ARGO" -eq 1 ] && echo "Argo 固定隧道: $LINK_ARGO"
+  true
 } | tee "$DIR/nodes.txt"
 chmod 600 "$DIR/nodes.txt"
 
-cat <<EOF
-
-完成。提醒:
-1. Cloudflare Zero Trust 里该隧道的 Public Hostname 须为 $CF_DOMAIN,
-   Service 填 https://127.0.0.1:$ARGO_PORT, 并打开 No TLS Verify。
-2. Reality 节点连服务器 IP:$REALITY_PORT (防火墙/安全组需放行 TCP $REALITY_PORT)。
-3. 两个 UUID 不同。enc 模式: $ENC (argo/both 时 Cloudflare 看不到明文 UUID/目标)。
-4. 链接保存在 $DIR/nodes.txt (600)。卸载: sudo bash install.sh uninstall
-   (加 --purge 连 xray/cloudflared 二进制一起删)。
-EOF
+echo
+echo "完成 (模式: $MODE, enc: $ENC)。提醒:"
+if [ "$WANT_ARGO" -eq 1 ]; then
+  echo "1. Cloudflare Zero Trust 里该隧道的 Public Hostname 须为 $CF_DOMAIN,"
+  echo "   Service 类型选 HTTPS, URL 填 127.0.0.1:$ARGO_PORT, 路径留空, 并打开 No TLS Verify。"
+fi
+if [ "$WANT_REALITY" -eq 1 ]; then
+  echo "2. Reality 节点连服务器 IP:$REALITY_PORT (防火墙/安全组需放行 TCP $REALITY_PORT)。"
+fi
+echo "3. 链接保存在 $DIR/nodes.txt (600)。卸载: sudo bash install.sh uninstall"
+echo "   (加 --purge 连 xray/cloudflared 二进制一起删)。"

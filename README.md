@@ -24,7 +24,7 @@ curl -fsSL https://raw.githubusercontent.com/lee-9108/xhttp-tunnel/main/install.
 sudo bash install.sh
 ```
 
-安装时会依次询问：Reality 伪装 SNI、Cloudflare 隧道域名、Argo Token（不回显）、两个端口、节点名前缀，以及是否启用 VLESS Encryption（enc）。也可以非交互运行：
+安装时先选装哪些节点：两个都装（默认）/ 只装 Reality / 只装 Argo，非交互用 `MODE=both|reality|argo`。只装一个时不会问另一个的参数（只装 Reality 不需要域名和 Token，也不下载 cloudflared）。然后依次询问：Reality 伪装 SNI、Cloudflare 隧道域名、Argo Token（不回显）、两个端口、节点名前缀，以及是否启用 VLESS Encryption（enc）。也可以非交互运行：
 
 ```bash
 SNI=www.analog.com CF_DOMAIN=x.example.com ARGO_TOKEN=<token> sudo -E bash install.sh
