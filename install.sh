@@ -19,6 +19,7 @@
 #   REALITY_PORT=443 ARGO_PORT=8443 NODE_NAME=my-vps
 #   MODE=both|reality|argo       (which nodes to install, default: both)
 #   ENC=none|argo|reality|both   (VLESS Encryption, default: argo)
+#   XMUX=y|n                     (include xmux extra in share links, default: n)
 # Uninstall:
 #   sudo bash install.sh uninstall          (keep xray/cloudflared binaries)
 #   sudo bash install.sh uninstall --purge  (also remove the binaries)
@@ -27,10 +28,11 @@ umask 077
 
 # ---------------------------------------------------------------- prompts
 ask() { # ask VAR "prompt" "default"
-  local var="$1" prompt="$2" def="${3:-}" val="${!1:-}"
+  local var="$1" prompt="$2" def="${3:-}" val="${!1:-}" eflag=()
+  [ -t 0 ] && eflag=(-e)   # readline editing: backspace/arrows work
   if [ -z "$val" ]; then
-    if [ -n "$def" ]; then read -r -p "$prompt [$def]: " val; val="${val:-$def}"
-    else read -r -p "$prompt: " val; fi
+    if [ -n "$def" ]; then read -r "${eflag[@]}" -p "$prompt [$def]: " val; val="${val:-$def}"
+    else read -r "${eflag[@]}" -p "$prompt: " val; fi
   fi
   printf -v "$var" '%s' "$val"
 }
@@ -53,7 +55,7 @@ uninstall() {
   echo "将停止并删除: xhttp-argo-xray / xhttp-argo-cloudflared 服务, $DIR (含节点链接与 Token)"
   [ "$purge" -eq 1 ] && echo "并删除二进制: /usr/local/bin/xray /usr/local/bin/cloudflared"
   if [ "${FORCE:-}" != "1" ]; then
-    read -r -p "确认卸载? [y/N]: " ans
+    read -r -e -p "确认卸载? [y/N]: " ans
     case "$ans" in y|Y|yes|YES) ;; *) echo "已取消。"; return 0 ;; esac
   fi
   if command -v systemctl >/dev/null; then
@@ -91,7 +93,7 @@ if [ -f "$DIR/config.json" ] && [ -z "${SNI:-}${CF_DOMAIN:-}${ARGO_TOKEN:-}" ]; 
   echo "  1) 重新安装 (生成新的 UUID/密钥/路径, 旧链接失效)"
   echo "  2) 卸载"
   echo "  3) 退出"
-  read -r -p "请选择 [3]: " menu_choice
+  read -r -e -p "请选择 [3]: " menu_choice
   case "${menu_choice:-3}" in
     1) ;;
     2) uninstall; exit 0 ;;
@@ -104,7 +106,7 @@ if [ -z "${MODE:-}" ]; then
   echo "  1) 两个都装: Reality 直连 + Argo 固定隧道 (默认)"
   echo "  2) 只装 Reality 直连"
   echo "  3) 只装 Argo 固定隧道"
-  read -r -p "请选择 [1]: " mode_choice
+  read -r -e -p "请选择 [1]: " mode_choice
   case "${mode_choice:-1}" in
     1) MODE=both ;; 2) MODE=reality ;; 3) MODE=argo ;;
     *) echo "无效选择: $mode_choice" >&2; exit 1 ;;
@@ -137,15 +139,25 @@ if [ -z "${ENC:-}" ]; then
     echo "  2) 两个节点都加"
     echo "  3) 只给 Reality 节点加"
     echo "  4) 都不加"
-    read -r -p "请选择 [1]: " enc_choice
+    read -r -e -p "请选择 [1]: " enc_choice
     case "${enc_choice:-1}" in
       1) ENC=argo ;; 2) ENC=both ;; 3) ENC=reality ;; 4) ENC=none ;;
       *) echo "无效选择: $enc_choice" >&2; exit 1 ;;
     esac
   else
-    read -r -p "是否启用 VLESS Encryption (enc)? 需较新 Xray/mihomo 客户端 [y/N]: " enc_yn
+    read -r -e -p "是否启用 VLESS Encryption (enc)? 需较新 Xray/mihomo 客户端 [y/N]: " enc_yn
     case "$enc_yn" in y|Y|yes|YES) ENC="$MODE" ;; *) ENC=none ;; esac
   fi
+fi
+
+if [ -z "${XMUX:-}" ]; then
+  read -r -e -p "分享链接是否包含 xmux 连接池参数 (extra)? 注意 v2rayN 导入带 extra 的链接可能报 closed pipe [y/N]: " xmux_yn
+  case "$xmux_yn" in y|Y|yes|YES) XMUX=y ;; *) XMUX=n ;; esac
+fi
+case "$XMUX" in y|n) ;; *) echo "XMUX 须为 y|n: $XMUX" >&2; exit 1 ;; esac
+EXTRA_PARAM=""
+if [ "$XMUX" = "y" ]; then
+  EXTRA_PARAM='&extra=%7B%22xmux%22%3A%7B%22maxConcurrency%22%3A%228-16%22%2C%22hMaxReusableSecs%22%3A%221800-3600%22%7D%7D'
 fi
 
 # ---------------------------------------------------------------- validate
@@ -368,8 +380,8 @@ for _u in https://icanhazip.com https://api.ipify.org https://ifconfig.me/ip htt
 done
 [ -n "$SERVER_IP" ] || SERVER_IP="$(hostname -I 2>/dev/null | awk '{print $1}')"
 [ -n "$SERVER_IP" ] || SERVER_IP="YOUR_SERVER_IP"
-LINK_REALITY="vless://${UUID_REALITY}@${SERVER_IP}:${REALITY_PORT}?security=reality&encryption=${ENC_REALITY}&pbk=${PUB}&fp=chrome&type=xhttp&mode=stream-one&path=${PATH_REALITY}&sni=${SNI}&sid=${SID}#${NODE_NAME}-XHTTP-Reality"
-LINK_ARGO="vless://${UUID_ARGO}@${CF_DOMAIN}:443?security=tls&encryption=${ENC_ARGO}&type=xhttp&mode=packet-up&path=${PATH_ARGO}&host=${CF_DOMAIN}&sni=${CF_DOMAIN}&fp=chrome&alpn=h2#${NODE_NAME}-XHTTP-Argo"
+LINK_REALITY="vless://${UUID_REALITY}@${SERVER_IP}:${REALITY_PORT}?security=reality&encryption=${ENC_REALITY}&pbk=${PUB}&fp=chrome&type=xhttp&mode=stream-one&path=${PATH_REALITY}&sni=${SNI}&sid=${SID}${EXTRA_PARAM}#${NODE_NAME}-XHTTP-Reality"
+LINK_ARGO="vless://${UUID_ARGO}@${CF_DOMAIN}:443?security=tls&encryption=${ENC_ARGO}&type=xhttp&mode=packet-up&path=${PATH_ARGO}&host=${CF_DOMAIN}&sni=${CF_DOMAIN}&fp=chrome&alpn=h2${EXTRA_PARAM}#${NODE_NAME}-XHTTP-Argo"
 
 {
   [ "$WANT_REALITY" -eq 1 ] && echo "Reality 直连: $LINK_REALITY"
