@@ -381,7 +381,7 @@ fi
 # Shortcut command: xa / XA re-runs this installer (menu: reinstall/uninstall).
 SELF="$(readlink -f "$0" 2>/dev/null || true)"
 if [ -n "$SELF" ] && [ -f "$SELF" ]; then
-  install -m 0755 "$SELF" /usr/local/bin/xa
+  [ "$SELF" = "/usr/local/bin/xa" ] || install -m 0755 "$SELF" /usr/local/bin/xa
   ln -sf xa /usr/local/bin/XA
 fi
 
