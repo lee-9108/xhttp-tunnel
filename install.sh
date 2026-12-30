@@ -232,7 +232,6 @@ fi
 # ---------------------------------------------------------------- generate secrets
 mkdir -p "$DIR"; chmod 700 "$DIR"
 install -m 0644 "$TMP/geoip.dat" "$TMP/geosite.dat" "$DIR/"
-[ -f "$DIR/config.json" ] && cp -a "$DIR/config.json" "$DIR/config.json.bak.$(date +%Y%m%d%H%M%S)"
 
 UUID_REALITY="$(/usr/local/bin/xray uuid)"
 UUID_ARGO="$(/usr/local/bin/xray uuid)"

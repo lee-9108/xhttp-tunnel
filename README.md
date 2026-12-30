@@ -67,4 +67,4 @@ sudo bash install.sh uninstall --purge  # 连二进制一起删
 
 卸载不会删 Cloudflare 后台的 Tunnel 本身，不再需要请到 Zero Trust 里手动删。再次运行 `install.sh` 时若检测到已有安装，会先让你选重新安装 / 卸载 / 退出，不会直接覆盖。
 
-重装会生成新的 UUID / 密钥 / 路径（旧配置自动备份为 `config.json.bak.<时间>`），旧链接随之失效。
+重装会生成新的 UUID / 密钥 / 路径，不备份旧配置，旧链接随之失效。
