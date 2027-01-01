@@ -174,9 +174,16 @@ if [ "$HY2" = "y" ]; then
   if [ "$HY2_HOP" = "y" ]; then
     ask HY2_HOP_RANGE "跳跃端口范围 (起-止)" "20000-30000"
   fi
+  if [ -z "${HY2_OBFS:-}" ]; then
+    read -r -e -p "是否启用 Salamander 混淆 (obfs)? [y/N]: " obfs_yn
+    case "$obfs_yn" in y|Y|yes|YES) HY2_OBFS=y ;; *) HY2_OBFS=n ;; esac
+  fi
+  ask HY2_UP "Hysteria2 上行带宽 Mbps (Brutal, 留空不限制)" ""
+  ask HY2_DOWN "Hysteria2 下行带宽 Mbps (Brutal, 留空不限制)" ""
 fi
 HY2_PORT="${HY2_PORT:-8443}"; HY2_SNI="${HY2_SNI:-www.bing.com}"
 HY2_HOP="${HY2_HOP:-n}"; HY2_HOP_RANGE="${HY2_HOP_RANGE:-20000-30000}"
+HY2_OBFS="${HY2_OBFS:-n}"; HY2_UP="${HY2_UP:-}"; HY2_DOWN="${HY2_DOWN:-}"
 
 if [ -z "${XMUX:-}" ]; then
   read -r -e -p "分享链接是否包含 xmux 连接池参数 (extra)? v2rayN/v2rayNG 实测可正常导入 [y/N]: " xmux_yn
@@ -207,6 +214,10 @@ case "$ENC" in none|argo|reality|both) ;; *) echo "ENC 须为 none|argo|reality|
 if [ "$HY2" = "y" ]; then
   [[ "$HY2_SNI" =~ $domain_re ]] || { echo "HY2 SNI 格式不正确: $HY2_SNI" >&2; exit 1; }
   case "$HY2_HOP" in y|n) ;; *) echo "HY2_HOP 须为 y|n: $HY2_HOP" >&2; exit 1 ;; esac
+  case "$HY2_OBFS" in y|n) ;; *) echo "HY2_OBFS 须为 y|n: $HY2_OBFS" >&2; exit 1 ;; esac
+  for bw in "$HY2_UP" "$HY2_DOWN"; do
+    [ -z "$bw" ] || [[ "$bw" =~ ^[0-9]+$ ]] || { echo "带宽须为整数 Mbps: $bw" >&2; exit 1; }
+  done
   if [ "$HY2_HOP" = "y" ]; then
     [[ "$HY2_HOP_RANGE" =~ ^[0-9]+-[0-9]+$ ]] || { echo "跳跃端口范围格式不正确: $HY2_HOP_RANGE" >&2; exit 1; }
     HOP_LO="${HY2_HOP_RANGE%%-*}"; HOP_HI="${HY2_HOP_RANGE##*-}"
@@ -307,7 +318,7 @@ if [ "$WANT_ARGO" -eq 1 ]; then
 fi
 
 # Hysteria2 (optional third node, same Xray core): self-signed cert, client pins SHA-256.
-HY2_PASSWORD=""; HY2_PIN=""
+HY2_PASSWORD=""; HY2_PIN=""; HY2_OBFS_PASSWORD=""
 if [ "$HY2" = "y" ]; then
   HY2_PASSWORD="${HY2_PASSWORD:-$(openssl rand -hex 16)}"
   openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 3650 \
@@ -315,6 +326,7 @@ if [ "$HY2" = "y" ]; then
     -addext "subjectAltName=DNS:$HY2_SNI" >/dev/null 2>&1
   chmod 600 "$DIR/hy2.key" "$DIR/hy2.crt"
   HY2_PIN="$(openssl x509 -in "$DIR/hy2.crt" -noout -fingerprint -sha256 | cut -d= -f2 | tr -d ':' | tr 'A-F' 'a-f')"
+  [ "$HY2_OBFS" = "y" ] && HY2_OBFS_PASSWORD="$(openssl rand -hex 16)"
 fi
 
 jq -n \
@@ -324,7 +336,8 @@ jq -n \
   --arg pr "$PATH_REALITY" --arg pa "$PATH_ARGO" \
   --arg decr "$DEC_REALITY" --arg deca "$DEC_ARGO" \
   --arg dom "$CF_DOMAIN" --arg dir "$DIR" --arg mode "$MODE" \
-  --argjson hp "$HY2_PORT" --arg hy2 "$HY2" --arg hy2pw "$HY2_PASSWORD" '
+  --argjson hp "$HY2_PORT" --arg hy2 "$HY2" --arg hy2pw "$HY2_PASSWORD" \
+  --arg hy2obfs "$HY2_OBFS_PASSWORD" --arg hy2up "$HY2_UP" --arg hy2down "$HY2_DOWN" '
 {
   log: { loglevel: "warning" },
   inbounds: ([
@@ -363,7 +376,15 @@ jq -n \
           alpn: ["h3"],
           certificates: [{ certificateFile: ($dir + "/hy2.crt"), keyFile: ($dir + "/hy2.key") }]
         },
-        hysteriaSettings: { version: 2 }
+        hysteriaSettings: { version: 2 },
+        finalmask: (
+          (if $hy2obfs != "" then { udp: [{ type: "salamander", settings: { password: $hy2obfs } }] } else {} end)
+          + (if ($hy2up != "" or $hy2down != "") then { quicParams: (
+              { congestion: "brutal" }
+              + (if $hy2up != "" then { brutalUp: ($hy2up + " mbps") } else {} end)
+              + (if $hy2down != "" then { brutalDown: ($hy2down + " mbps") } else {} end)
+            ) } else {} end)
+        )
       },
       sniffing: { enabled: true, destOverride: ["http", "tls", "quic"] }
     } else empty end)
@@ -460,6 +481,7 @@ LINK_REALITY="vless://${UUID_REALITY}@${SERVER_IP}:${REALITY_PORT}?security=real
 LINK_ARGO="vless://${UUID_ARGO}@${CF_DOMAIN}:443?security=tls&encryption=${ENC_ARGO}&type=xhttp&mode=packet-up&path=${PATH_ARGO}&host=${CF_DOMAIN}&sni=${CF_DOMAIN}&fp=chrome&alpn=h2${EXTRA_PARAM}#${NODE_NAME}-XHTTP-Argo"
 LINK_HY2="hysteria2://${HY2_PASSWORD}@${SERVER_IP}:${HY2_PORT}/?sni=${HY2_SNI}&insecure=1&pinSHA256=${HY2_PIN}"
 [ "$HY2_HOP" = "y" ] && LINK_HY2="$LINK_HY2&mport=${HY2_HOP_RANGE}"
+[ "$HY2_OBFS" = "y" ] && LINK_HY2="$LINK_HY2&obfs=salamander&obfs-password=${HY2_OBFS_PASSWORD}"
 LINK_HY2="$LINK_HY2#${NODE_NAME}-Hysteria2"
 
 echo
