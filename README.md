@@ -68,3 +68,7 @@ sudo bash install.sh uninstall --purge  # 连二进制一起删
 卸载不会删 Cloudflare 后台的 Tunnel 本身，不再需要请到 Zero Trust 里手动删。再次运行 `install.sh` 时若检测到已有安装，会先让你选重新安装 / 卸载 / 退出，不会直接覆盖。
 
 重装会生成新的 UUID / 密钥 / 路径，不备份旧配置，旧链接随之失效。
+
+## Hysteria2 可选第三节点
+
+安装时会问是否加装 Hysteria2 节点（默认不加，非交互 `HY2=y|n`，端口 `HY2_PORT` 默认 8443，伪装 SNI `HY2_SNI` 默认 www.bing.com）。它和双节点跑在同一个官方 Xray 核心里，不需要 sing-box；自签证书，分享链接带 `pinSHA256` 指纹固定。防火墙/安全组需放行对应 **UDP** 端口。适合晚高峰丢包时作备用，日常主力仍建议 Reality/Argo。

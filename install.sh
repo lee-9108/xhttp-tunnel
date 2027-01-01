@@ -20,6 +20,8 @@
 #   MODE=both|reality|argo       (which nodes to install, default: both)
 #   ENC=none|argo|reality|both   (VLESS Encryption, default: argo)
 #   XMUX=y|n                     (include xmux extra in share links, default: n)
+#   HY2=y|n                      (add Hysteria2 UDP node in same Xray, default: n)
+#   HY2_PORT / HY2_SNI           (Hysteria2 UDP port / masquerade SNI)
 # Uninstall:
 #   sudo bash install.sh uninstall          (keep xray/cloudflared binaries)
 #   sudo bash install.sh uninstall --purge  (also remove the binaries)
@@ -157,6 +159,17 @@ if [ -z "${ENC:-}" ]; then
   fi
 fi
 
+if [ -z "${HY2:-}" ]; then
+  read -r -e -p "是否加装 Hysteria2 节点 (UDP, 同一 Xray 核心, 晚高峰丢包备用)? [y/N]: " hy2_yn
+  case "$hy2_yn" in y|Y|yes|YES) HY2=y ;; *) HY2=n ;; esac
+fi
+case "$HY2" in y|n) ;; *) echo "HY2 须为 y|n: $HY2" >&2; exit 1 ;; esac
+if [ "$HY2" = "y" ]; then
+  ask HY2_PORT "Hysteria2 UDP 端口" "8443"
+  ask HY2_SNI "Hysteria2 伪装域名 SNI (自签证书 CN)" "www.bing.com"
+fi
+HY2_PORT="${HY2_PORT:-8443}"; HY2_SNI="${HY2_SNI:-www.bing.com}"
+
 if [ -z "${XMUX:-}" ]; then
   read -r -e -p "分享链接是否包含 xmux 连接池参数 (extra)? v2rayN/v2rayNG 实测可正常导入 [y/N]: " xmux_yn
   case "$xmux_yn" in y|Y|yes|YES) XMUX=y ;; *) XMUX=n ;; esac
@@ -176,13 +189,16 @@ if [ "$WANT_ARGO" -eq 1 ]; then
   [[ "$CF_DOMAIN" =~ $domain_re ]] || { echo "域名格式不正确: $CF_DOMAIN" >&2; exit 1; }
   [ -n "$ARGO_TOKEN" ] || { echo "Argo Token 不能为空。" >&2; exit 1; }
 fi
-for p in "$REALITY_PORT" "$ARGO_PORT"; do
+for p in "$REALITY_PORT" "$ARGO_PORT" "$HY2_PORT"; do
   [[ "$p" =~ ^[0-9]+$ ]] && [ "$p" -ge 1 ] && [ "$p" -le 65535 ] || { echo "端口不正确: $p" >&2; exit 1; }
 done
 if [ "$MODE" = "both" ]; then
   [ "$REALITY_PORT" != "$ARGO_PORT" ] || { echo "两个端口不能相同。" >&2; exit 1; }
 fi
 case "$ENC" in none|argo|reality|both) ;; *) echo "ENC 须为 none|argo|reality|both: $ENC" >&2; exit 1 ;; esac
+if [ "$HY2" = "y" ]; then
+  [[ "$HY2_SNI" =~ $domain_re ]] || { echo "HY2 SNI 格式不正确: $HY2_SNI" >&2; exit 1; }
+fi
 
 case "$(uname -m)" in
   x86_64)        XRAY_ASSET="Xray-linux-64.zip";        CF_ASSET="cloudflared-linux-amd64" ;;
@@ -275,13 +291,25 @@ if [ "$WANT_ARGO" -eq 1 ]; then
   chmod 600 "$DIR/argo.key" "$DIR/argo.crt"
 fi
 
+# Hysteria2 (optional third node, same Xray core): self-signed cert, client pins SHA-256.
+HY2_PASSWORD=""; HY2_PIN=""
+if [ "$HY2" = "y" ]; then
+  HY2_PASSWORD="${HY2_PASSWORD:-$(openssl rand -hex 16)}"
+  openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 3650 \
+    -keyout "$DIR/hy2.key" -out "$DIR/hy2.crt" -subj "/CN=$HY2_SNI" \
+    -addext "subjectAltName=DNS:$HY2_SNI" >/dev/null 2>&1
+  chmod 600 "$DIR/hy2.key" "$DIR/hy2.crt"
+  HY2_PIN="$(openssl x509 -in "$DIR/hy2.crt" -noout -fingerprint -sha256 | cut -d= -f2 | tr -d ':' | tr 'A-F' 'a-f')"
+fi
+
 jq -n \
   --argjson rp "$REALITY_PORT" --argjson ap "$ARGO_PORT" \
   --arg ur "$UUID_REALITY" --arg ua "$UUID_ARGO" \
   --arg sni "$SNI" --arg priv "$PRIV" --arg sid "$SID" \
   --arg pr "$PATH_REALITY" --arg pa "$PATH_ARGO" \
   --arg decr "$DEC_REALITY" --arg deca "$DEC_ARGO" \
-  --arg dom "$CF_DOMAIN" --arg dir "$DIR" --arg mode "$MODE" '
+  --arg dom "$CF_DOMAIN" --arg dir "$DIR" --arg mode "$MODE" \
+  --argjson hp "$HY2_PORT" --arg hy2 "$HY2" --arg hy2pw "$HY2_PASSWORD" '
 {
   log: { loglevel: "warning" },
   inbounds: ([
@@ -308,6 +336,19 @@ jq -n \
           certificates: [{ certificateFile: ($dir + "/argo.crt"), keyFile: ($dir + "/argo.key") }]
         },
         xhttpSettings: { host: $dom, path: $pa, mode: "auto" }
+      },
+      sniffing: { enabled: true, destOverride: ["http", "tls", "quic"] }
+    } else empty end),
+    (if $hy2 == "y" then {
+      tag: "hysteria2", listen: "::", port: $hp, protocol: "hysteria",
+      settings: { version: 2, users: [{ auth: $hy2pw }] },
+      streamSettings: {
+        network: "hysteria", security: "tls",
+        tlsSettings: {
+          alpn: ["h3"],
+          certificates: [{ certificateFile: ($dir + "/hy2.crt"), keyFile: ($dir + "/hy2.key") }]
+        },
+        hysteriaSettings: { version: 2 }
       },
       sniffing: { enabled: true, destOverride: ["http", "tls", "quic"] }
     } else empty end)
@@ -373,8 +414,9 @@ else
 fi
 
 # Open the Reality port if ufw is active (Argo origin is localhost-only).
-if [ "$WANT_REALITY" -eq 1 ] && command -v ufw >/dev/null && ufw status 2>/dev/null | grep -q "Status: active"; then
-  ufw allow "$REALITY_PORT/tcp" >/dev/null || true
+if command -v ufw >/dev/null && ufw status 2>/dev/null | grep -q "Status: active"; then
+  [ "$WANT_REALITY" -eq 1 ] && ufw allow "$REALITY_PORT/tcp" >/dev/null || true
+  [ "$HY2" = "y" ] && ufw allow "$HY2_PORT/udp" >/dev/null || true
 fi
 
 # Shortcut command: xa / XA re-runs this installer (menu: reinstall/uninstall).
@@ -395,18 +437,23 @@ done
 [ -n "$SERVER_IP" ] || SERVER_IP="YOUR_SERVER_IP"
 LINK_REALITY="vless://${UUID_REALITY}@${SERVER_IP}:${REALITY_PORT}?security=reality&encryption=${ENC_REALITY}&pbk=${PUB}&fp=chrome&type=xhttp&mode=stream-one&path=${PATH_REALITY}&sni=${SNI}&sid=${SID}${EXTRA_PARAM}#${NODE_NAME}-XHTTP-Reality"
 LINK_ARGO="vless://${UUID_ARGO}@${CF_DOMAIN}:443?security=tls&encryption=${ENC_ARGO}&type=xhttp&mode=packet-up&path=${PATH_ARGO}&host=${CF_DOMAIN}&sni=${CF_DOMAIN}&fp=chrome&alpn=h2${EXTRA_PARAM}#${NODE_NAME}-XHTTP-Argo"
+LINK_HY2="hysteria2://${HY2_PASSWORD}@${SERVER_IP}:${HY2_PORT}/?sni=${HY2_SNI}&insecure=1&pinSHA256=${HY2_PIN}#${NODE_NAME}-Hysteria2"
 
 echo
 echo "===== 节点链接 ====="
 {
   [ "$WANT_REALITY" -eq 1 ] && echo "Reality 直连: $LINK_REALITY"
   [ "$WANT_ARGO" -eq 1 ] && echo "Argo 固定隧道: $LINK_ARGO"
+  [ "$HY2" = "y" ] && echo "Hysteria2: $LINK_HY2"
   true
 } | tee "$DIR/nodes.txt"
 chmod 600 "$DIR/nodes.txt"
 
 echo
-echo "完成 (模式: $MODE, enc: $ENC)。提醒:"
+echo "完成 (模式: $MODE, enc: $ENC, Hysteria2: $HY2)。提醒:"
+if [ "$HY2" = "y" ]; then
+  echo "0. Hysteria2 连服务器 IP:$HY2_PORT (防火墙/安全组需放行 UDP $HY2_PORT, 注意是 UDP)。"
+fi
 if [ "$WANT_ARGO" -eq 1 ]; then
   echo "1. Cloudflare Zero Trust 里该隧道的 Public Hostname 须为 $CF_DOMAIN,"
   echo "   Service 类型选 HTTPS, URL 填 127.0.0.1:$ARGO_PORT, 路径留空, 并打开 No TLS Verify。"
