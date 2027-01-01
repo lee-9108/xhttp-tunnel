@@ -71,4 +71,4 @@ sudo bash install.sh uninstall --purge  # 连二进制一起删
 
 ## Hysteria2 可选第三节点
 
-安装时会问是否加装 Hysteria2 节点（默认不加，非交互 `HY2=y|n`，端口 `HY2_PORT` 默认 8443，伪装 SNI `HY2_SNI` 默认 www.bing.com）。它和双节点跑在同一个官方 Xray 核心里，不需要 sing-box；自签证书，分享链接带 `pinSHA256` 指纹固定。防火墙/安全组需放行对应 **UDP** 端口。适合晚高峰丢包时作备用，日常主力仍建议 Reality/Argo。
+安装时会问是否加装 Hysteria2 节点（默认不加，非交互 `HY2=y|n`，端口 `HY2_PORT` 默认 8443，伪装 SNI `HY2_SNI` 默认 www.bing.com）。它和双节点跑在同一个官方 Xray 核心里，不需要 sing-box；自签证书，分享链接带 `pinSHA256` 指纹固定。防火墙/安全组需放行对应 **UDP** 端口。可选端口跳跃（`HY2_HOP=y`，范围 `HY2_HOP_RANGE` 默认 20000-30000）：脚本用 iptables 把该段 UDP 端口转发到主端口并写入 systemd 服务的 ExecStartPre 持久化，分享链接带 `mport` 参数，安全组需同时放行跳跃范围。适合晚高峰丢包时作备用，日常主力仍建议 Reality/Argo。

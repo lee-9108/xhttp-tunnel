@@ -167,8 +167,16 @@ case "$HY2" in y|n) ;; *) echo "HY2 须为 y|n: $HY2" >&2; exit 1 ;; esac
 if [ "$HY2" = "y" ]; then
   ask HY2_PORT "Hysteria2 UDP 端口" "8443"
   ask HY2_SNI "Hysteria2 伪装域名 SNI (自签证书 CN)" "www.bing.com"
+  if [ -z "${HY2_HOP:-}" ]; then
+    read -r -e -p "是否启用端口跳跃 (一段 UDP 端口转发到主端口, 绕运营商限速)? [y/N]: " hop_yn
+    case "$hop_yn" in y|Y|yes|YES) HY2_HOP=y ;; *) HY2_HOP=n ;; esac
+  fi
+  if [ "$HY2_HOP" = "y" ]; then
+    ask HY2_HOP_RANGE "跳跃端口范围 (起-止)" "20000-30000"
+  fi
 fi
 HY2_PORT="${HY2_PORT:-8443}"; HY2_SNI="${HY2_SNI:-www.bing.com}"
+HY2_HOP="${HY2_HOP:-n}"; HY2_HOP_RANGE="${HY2_HOP_RANGE:-20000-30000}"
 
 if [ -z "${XMUX:-}" ]; then
   read -r -e -p "分享链接是否包含 xmux 连接池参数 (extra)? v2rayN/v2rayNG 实测可正常导入 [y/N]: " xmux_yn
@@ -198,6 +206,13 @@ fi
 case "$ENC" in none|argo|reality|both) ;; *) echo "ENC 须为 none|argo|reality|both: $ENC" >&2; exit 1 ;; esac
 if [ "$HY2" = "y" ]; then
   [[ "$HY2_SNI" =~ $domain_re ]] || { echo "HY2 SNI 格式不正确: $HY2_SNI" >&2; exit 1; }
+  case "$HY2_HOP" in y|n) ;; *) echo "HY2_HOP 须为 y|n: $HY2_HOP" >&2; exit 1 ;; esac
+  if [ "$HY2_HOP" = "y" ]; then
+    [[ "$HY2_HOP_RANGE" =~ ^[0-9]+-[0-9]+$ ]] || { echo "跳跃端口范围格式不正确: $HY2_HOP_RANGE" >&2; exit 1; }
+    HOP_LO="${HY2_HOP_RANGE%%-*}"; HOP_HI="${HY2_HOP_RANGE##*-}"
+    [ "$HOP_LO" -ge 1024 ] && [ "$HOP_HI" -le 65535 ] && [ "$HOP_LO" -lt "$HOP_HI" ] \
+      || { echo "跳跃端口范围不正确: $HY2_HOP_RANGE" >&2; exit 1; }
+  fi
 fi
 
 case "$(uname -m)" in
@@ -366,6 +381,10 @@ XRAY_LOCATION_ASSET="$DIR" /usr/local/bin/xray run -test -c "$DIR/config.json" >
   || { echo "Xray 配置校验失败。" >&2; exit 1; }
 
 # ---------------------------------------------------------------- services
+HOP_PRE=""
+if [ "$HY2" = "y" ] && [ "$HY2_HOP" = "y" ]; then
+  HOP_PRE="ExecStartPre=/bin/sh -c \"iptables -t nat -C PREROUTING -p udp --dport ${HY2_HOP_RANGE/-/\:} -j REDIRECT --to-ports $HY2_PORT 2>/dev/null || iptables -t nat -A PREROUTING -p udp --dport ${HY2_HOP_RANGE/-/\:} -j REDIRECT --to-ports $HY2_PORT\""
+fi
 cat > /etc/systemd/system/xhttp-argo-xray.service <<EOF
 [Unit]
 Description=Xray (VLESS+XHTTP Reality + Argo origin)
@@ -374,6 +393,7 @@ Wants=network-online.target
 
 [Service]
 Environment=XRAY_LOCATION_ASSET=$DIR
+$HOP_PRE
 ExecStart=/usr/local/bin/xray run -c $DIR/config.json
 Restart=on-failure
 RestartSec=3
@@ -417,6 +437,7 @@ fi
 if command -v ufw >/dev/null && ufw status 2>/dev/null | grep -q "Status: active"; then
   [ "$WANT_REALITY" -eq 1 ] && ufw allow "$REALITY_PORT/tcp" >/dev/null || true
   [ "$HY2" = "y" ] && ufw allow "$HY2_PORT/udp" >/dev/null || true
+  if [ "$HY2" = "y" ] && [ "$HY2_HOP" = "y" ]; then ufw allow "${HY2_HOP_RANGE/-/\:}/udp" >/dev/null || true; fi
 fi
 
 # Shortcut command: xa / XA re-runs this installer (menu: reinstall/uninstall).
@@ -437,7 +458,9 @@ done
 [ -n "$SERVER_IP" ] || SERVER_IP="YOUR_SERVER_IP"
 LINK_REALITY="vless://${UUID_REALITY}@${SERVER_IP}:${REALITY_PORT}?security=reality&encryption=${ENC_REALITY}&pbk=${PUB}&fp=chrome&type=xhttp&mode=stream-one&path=${PATH_REALITY}&sni=${SNI}&sid=${SID}${EXTRA_PARAM}#${NODE_NAME}-XHTTP-Reality"
 LINK_ARGO="vless://${UUID_ARGO}@${CF_DOMAIN}:443?security=tls&encryption=${ENC_ARGO}&type=xhttp&mode=packet-up&path=${PATH_ARGO}&host=${CF_DOMAIN}&sni=${CF_DOMAIN}&fp=chrome&alpn=h2${EXTRA_PARAM}#${NODE_NAME}-XHTTP-Argo"
-LINK_HY2="hysteria2://${HY2_PASSWORD}@${SERVER_IP}:${HY2_PORT}/?sni=${HY2_SNI}&insecure=1&pinSHA256=${HY2_PIN}#${NODE_NAME}-Hysteria2"
+LINK_HY2="hysteria2://${HY2_PASSWORD}@${SERVER_IP}:${HY2_PORT}/?sni=${HY2_SNI}&insecure=1&pinSHA256=${HY2_PIN}"
+[ "$HY2_HOP" = "y" ] && LINK_HY2="$LINK_HY2&mport=${HY2_HOP_RANGE}"
+LINK_HY2="$LINK_HY2#${NODE_NAME}-Hysteria2"
 
 echo
 echo "===== 节点链接 ====="
@@ -453,6 +476,7 @@ echo
 echo "完成 (模式: $MODE, enc: $ENC, Hysteria2: $HY2)。提醒:"
 if [ "$HY2" = "y" ]; then
   echo "0. Hysteria2 连服务器 IP:$HY2_PORT (防火墙/安全组需放行 UDP $HY2_PORT, 注意是 UDP)。"
+  [ "$HY2_HOP" = "y" ] && echo "   端口跳跃范围 UDP $HY2_HOP_RANGE 也需在安全组放行。"
 fi
 if [ "$WANT_ARGO" -eq 1 ]; then
   echo "1. Cloudflare Zero Trust 里该隧道的 Public Hostname 须为 $CF_DOMAIN,"
